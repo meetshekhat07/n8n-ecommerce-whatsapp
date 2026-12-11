@@ -1,0 +1,962 @@
+{
+  "name": "Store WhatsApp automation (Magento 2)",
+  "nodes": [
+    {
+      "id": "51fb324f-fe6e-415d-aeec-be0442981f5b",
+      "name": "Every 2 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "eb5adf04-b188-4224-a0a9-e1e2b9f6a1ea",
+      "name": "WhatsApp webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        520
+      ],
+      "parameters": {
+        "multipleMethods": true,
+        "httpMethod": [
+          "GET",
+          "POST"
+        ],
+        "path": "store-whatsapp",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "webhookId": "85bf639a-43f1-4cc0-a2c8-e863fb9d457d"
+    },
+    {
+      "id": "b9aee8c4-a3fb-40aa-a3f0-5604bdfad687",
+      "name": "Settings",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        420
+      ],
+      "parameters": {
+        "jsCode": "// ─── SETTINGS: the only node you need to edit ───────────────────────────────\nconst settings = {\n  // Your store\n  magento_url: 'https://www.example.com', // Magento base URL, no trailing slash\n  store_name: 'Example Store',\n  default_country_code: '91', // added to 10-digit phone numbers\n\n  // WhatsApp Cloud API (Meta → WhatsApp → API Setup)\n  wa_api_base: 'https://graph.facebook.com/v23.0',\n  wa_phone_number_id: 'PHONE_NUMBER_ID',\n  wa_verify_token: 'CHANGE-ME-to-a-long-random-string', // same text in Meta → Webhooks\n  verify_signature: true, // check Meta's X-Hub-Signature-256 (needs the \"WhatsApp app secret\" credential)\n\n  // Message templates approved in WhatsApp Manager (names + language)\n  template_language: 'en',\n  templates: {\n    cod: 'cod_confirmation', // utility, 4 body variables, 2 quick-reply buttons\n    order: 'order_confirmation', // utility, 4 body variables\n    shipped: 'order_shipped', // utility, 4 body variables\n    cart: 'cart_reminder', // marketing, 3 body variables (name, store, cart link)\n  },\n\n  // What to send\n  cod_payment_methods: ['cashondelivery'], // Magento payment codes that need confirmation\n  cod_confirmed_status: '', // optional: an order status (assigned to state \"new\") to set when the customer confirms\n  send_order_confirmation: true, // prepaid and other non-COD orders\n  send_shipping_updates: true,\n  abandoned_cart: false, // marketing: only turn on if your checkout asks for WhatsApp consent\n  cart_delay_minutes: 60, // remind after the cart has been idle this long\n  cart_url: 'https://www.example.com/checkout/cart/',\n\n  // Replies the customer gets after tapping a button\n  replies: {\n    confirmed: 'Thank you! Your order {order} is confirmed and will be shipped soon.',\n    cancelled: 'Your order {order} has been cancelled. We hope to see you again.',\n    already: 'Order {order} was already updated. Reply here if you need help.',\n    failed: 'Sorry, we could not update order {order}. Our team will contact you.',\n    stop: 'You will not get offers from {store} on WhatsApp any more. Reply START to undo.',\n    start: 'Welcome back! You will get offers from {store} again. Reply STOP any time.',\n  },\n\n  lookback_minutes: 30, // how far back each run looks for orders and shipments\n};\n// ─────────────────────────────────────────────────────────────────────────────\n\n// Work out which trigger started this run: the schedule, Meta's webhook check (GET), or a WhatsApp event (POST).\nconst trigger = $input.first();\nconst hook = trigger.json.headers !== undefined;\nconst query = hook ? trigger.json.query || {} : {};\nlet route = 'schedule';\nif (hook) route = query['hub.mode'] ? 'verify' : 'event';\n\nconst verifyOk =\n  route === 'verify' && query['hub.mode'] === 'subscribe' && query['hub.verify_token'] === settings.wa_verify_token;\n\nreturn [\n  {\n    json: {\n      ...settings,\n      route,\n      verifyOk,\n      challenge: verifyOk ? String(query['hub.challenge'] || '') : 'Forbidden',\n      headers: hook ? trigger.json.headers : {},\n      body: hook ? trigger.json.body : null,\n    },\n    binary: trigger.binary,\n  },\n];"
+      }
+    },
+    {
+      "id": "ac4b8f46-4370-41fe-a8f3-8289d82c0ece",
+      "name": "Route",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        460,
+        420
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 3,
+        "output": "={{ ['schedule', 'verify', 'event'].indexOf($json.route) }}"
+      }
+    },
+    {
+      "id": "60e96b9b-83f0-4dc9-a0c3-c32e80d8ff7f",
+      "name": "Plan",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        700,
+        160
+      ],
+      "parameters": {
+        "jsCode": "// Builds the Magento REST URLs for this run. All times are UTC, like Magento stores them.\nconst s = $('Settings').first().json;\nconst now = Date.now();\nconst fmt = (ms) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');\n\nconst search = (path, filters, extra = '') => {\n  const q = [];\n  filters.forEach(([field, value, condition], i) => {\n    const f = `searchCriteria[filterGroups][${i}][filters][0]`;\n    q.push(`${f}[field]=${encodeURIComponent(field)}`);\n    q.push(`${f}[value]=${encodeURIComponent(value)}`);\n    q.push(`${f}[conditionType]=${condition}`);\n  });\n  q.push('searchCriteria[pageSize]=100');\n  return `${s.magento_url}/rest/V1/${path}?${q.join('&')}${extra}`;\n};\n\nconst since = fmt(now - s.lookback_minutes * 60000);\nconst cartTo = fmt(now - s.cart_delay_minutes * 60000);\nconst cartFrom = fmt(now - (s.cart_delay_minutes + s.lookback_minutes) * 60000);\n\nreturn [\n  {\n    json: {\n      ordersUrl: search('orders', [\n        ['updated_at', since, 'gteq'],\n        ['state', 'new,processing', 'in'],\n      ]),\n      shipmentsUrl: search('shipments', [['created_at', since, 'gteq']]),\n      cartsUrl: search('carts/search', [\n        ['is_active', '1', 'eq'],\n        ['items_count', '0', 'gt'],\n        ['updated_at', cartFrom, 'gteq'],\n        ['updated_at', cartTo, 'lt'],\n      ]),\n      runShipments: s.send_shipping_updates,\n      runCarts: s.abandoned_cart,\n    },\n  },\n];"
+      }
+    },
+    {
+      "id": "196b5210-facb-4811-a090-7326ef3b82fc",
+      "name": "Get recent orders",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        940,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.ordersUrl }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Magento API token"
+        }
+      },
+      "onError": "stopWorkflow"
+    },
+    {
+      "id": "b742dbe2-8fc3-4a0f-af64-b19087cf448d",
+      "name": "Order messages",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1160,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// ── shared helpers (the build copies this block into each node that needs it) ──\nconst S = $('Settings').first().json;\n\n// \"+91 98765-43210\", \"098765 43210\", \"9876543210\" -> \"919876543210\". Returns '' if it can't be a mobile number.\nfunction waNumber(raw) {\n  let d = String(raw || '').replace(/\\D/g, '');\n  if (d.startsWith('00')) d = d.slice(2);\n  if (d.length === 11 && d.startsWith('0')) d = d.slice(1);\n  if (d.length === 10) d = S.default_country_code + d;\n  return d.length >= 11 && d.length <= 15 ? d : '';\n}\n\nfunction money(amount, currency) {\n  try {\n    return new Intl.NumberFormat('en-IN', { style: 'currency', currency: currency || 'INR' }).format(Number(amount));\n  } catch {\n    return `${currency || ''} ${Number(amount).toFixed(2)}`.trim();\n  }\n}\n\nfunction template(to, name, bodyParams, buttons = []) {\n  const components = [{ type: 'body', parameters: bodyParams.map((t) => ({ type: 'text', text: String(t) })) }];\n  buttons.forEach((payload, index) =>\n    components.push({\n      type: 'button',\n      sub_type: 'quick_reply',\n      index: String(index),\n      parameters: [{ type: 'payload', payload }],\n    }),\n  );\n  return { messaging_product: 'whatsapp', to, type: 'template', template: { name, language: { code: S.template_language }, components } };\n}\n\n// Remembers which ids already got a message, so nothing is sent twice. Keeps the newest 1000 per list.\nfunction seenList(key) {\n  const st = $getWorkflowStaticData('global');\n  const first = !Array.isArray(st[key]);\n  if (first) st[key] = [];\n  return {\n    first,\n    has: (id) => st[key].includes(String(id)),\n    add: (id) => {\n      st[key].push(String(id));\n      if (st[key].length > 1000) st[key].splice(0, st[key].length - 1000);\n    },\n  };\n}\n// ───────────────────────────────────────────────────────────────────────────────\n\n// New orders: COD orders get a confirm/cancel request, other orders a confirmation.\n// The first run only records the orders that already exist, so old customers never get a message.\nconst seen = seenList('orders');\nconst orders = ($input.first().json.items || []).sort((a, b) => a.entity_id - b.entity_id);\nconst out = [];\n\nfor (const o of orders) {\n  if (seen.has(o.entity_id)) continue;\n  const method = o.payment?.method || '';\n  const cod = S.cod_payment_methods.includes(method);\n  // Wait for COD orders while they are 'new', and for paid orders until they are 'processing'.\n  if (!cod && o.state !== 'processing' && o.state !== 'new') continue;\n  seen.add(o.entity_id);\n  if (seen.first) continue;\n  if (!cod && !S.send_order_confirmation) continue;\n\n  const address = o.billing_address || o.extension_attributes?.shipping_assignments?.[0]?.shipping?.address || {};\n  const to = waNumber(address.telephone);\n  if (!to) continue;\n\n  const name = o.customer_firstname || address.firstname || 'there';\n  const total = money(o.grand_total, o.order_currency_code);\n  const body = [name, o.increment_id, total, S.store_name];\n  out.push({\n    json: {\n      kind: cod ? 'cod' : 'order',\n      entity_id: o.entity_id,\n      increment_id: o.increment_id,\n      to,\n      payload: cod\n        ? template(to, S.templates.cod, body, [`COD_CONFIRM:${o.increment_id}`, `COD_CANCEL:${o.increment_id}`])\n        : template(to, S.templates.order, body),\n    },\n  });\n}\n\nreturn out;"
+      }
+    },
+    {
+      "id": "0564e223-1367-4acf-a563-d616daae0cb9",
+      "name": "Send order message",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1380,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.wa_api_base }}/{{ $('Settings').first().json.wa_phone_number_id }}/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.payload) }}",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "WhatsApp Cloud API token"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "631e472e-f937-4289-a3a1-0136df37c0db",
+      "name": "Order sent",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1600,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// ── shared helpers (the build copies this block into each node that needs it) ──\nconst S = $('Settings').first().json;\n\n// \"+91 98765-43210\", \"098765 43210\", \"9876543210\" -> \"919876543210\". Returns '' if it can't be a mobile number.\nfunction waNumber(raw) {\n  let d = String(raw || '').replace(/\\D/g, '');\n  if (d.startsWith('00')) d = d.slice(2);\n  if (d.length === 11 && d.startsWith('0')) d = d.slice(1);\n  if (d.length === 10) d = S.default_country_code + d;\n  return d.length >= 11 && d.length <= 15 ? d : '';\n}\n\nfunction money(amount, currency) {\n  try {\n    return new Intl.NumberFormat('en-IN', { style: 'currency', currency: currency || 'INR' }).format(Number(amount));\n  } catch {\n    return `${currency || ''} ${Number(amount).toFixed(2)}`.trim();\n  }\n}\n\nfunction template(to, name, bodyParams, buttons = []) {\n  const components = [{ type: 'body', parameters: bodyParams.map((t) => ({ type: 'text', text: String(t) })) }];\n  buttons.forEach((payload, index) =>\n    components.push({\n      type: 'button',\n      sub_type: 'quick_reply',\n      index: String(index),\n      parameters: [{ type: 'payload', payload }],\n    }),\n  );\n  return { messaging_product: 'whatsapp', to, type: 'template', template: { name, language: { code: S.template_language }, components } };\n}\n\n// Remembers which ids already got a message, so nothing is sent twice. Keeps the newest 1000 per list.\nfunction seenList(key) {\n  const st = $getWorkflowStaticData('global');\n  const first = !Array.isArray(st[key]);\n  if (first) st[key] = [];\n  return {\n    first,\n    has: (id) => st[key].includes(String(id)),\n    add: (id) => {\n      st[key].push(String(id));\n      if (st[key].length > 1000) st[key].splice(0, st[key].length - 1000);\n    },\n  };\n}\n// ───────────────────────────────────────────────────────────────────────────────\n\n// After sending: COD orders that got the message get a note in Magento's order history.\nconst out = [];\n$input.all().forEach((item, i) => {\n  const msg = $('Order messages').itemMatching(i).json;\n  const id = item.json.messages?.[0]?.id;\n  if (!id) {\n    console.log(`WhatsApp send failed for order ${msg.increment_id}: ${JSON.stringify(item.json.error || item.json)}`);\n    return;\n  }\n  if (msg.kind !== 'cod') return;\n  out.push({\n    json: {\n      url: `${S.magento_url}/rest/V1/orders/${msg.entity_id}/comments`,\n      body: {\n        statusHistory: {\n          comment: `WhatsApp: asked the customer to confirm this cash on delivery order (+${msg.to}).`,\n          is_customer_notified: 0,\n          is_visible_on_front: 0,\n          parent_id: msg.entity_id,\n        },\n      },\n    },\n  });\n});\nreturn out;"
+      }
+    },
+    {
+      "id": "09bb6f5f-42c7-4063-aacb-e06d9c589cd8",
+      "name": "Add COD note",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1820,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Magento API token"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "608f6dff-b766-4c01-a640-ca28b7cdf553",
+      "name": "Get recent shipments",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        940,
+        180
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.shipmentsUrl }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Magento API token"
+        }
+      },
+      "onError": "stopWorkflow"
+    },
+    {
+      "id": "0358eb68-dd88-4828-a768-4cc71de3670e",
+      "name": "Shipment list",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1160,
+        180
+      ],
+      "parameters": {
+        "jsCode": "// ── shared helpers (the build copies this block into each node that needs it) ──\nconst S = $('Settings').first().json;\n\n// \"+91 98765-43210\", \"098765 43210\", \"9876543210\" -> \"919876543210\". Returns '' if it can't be a mobile number.\nfunction waNumber(raw) {\n  let d = String(raw || '').replace(/\\D/g, '');\n  if (d.startsWith('00')) d = d.slice(2);\n  if (d.length === 11 && d.startsWith('0')) d = d.slice(1);\n  if (d.length === 10) d = S.default_country_code + d;\n  return d.length >= 11 && d.length <= 15 ? d : '';\n}\n\nfunction money(amount, currency) {\n  try {\n    return new Intl.NumberFormat('en-IN', { style: 'currency', currency: currency || 'INR' }).format(Number(amount));\n  } catch {\n    return `${currency || ''} ${Number(amount).toFixed(2)}`.trim();\n  }\n}\n\nfunction template(to, name, bodyParams, buttons = []) {\n  const components = [{ type: 'body', parameters: bodyParams.map((t) => ({ type: 'text', text: String(t) })) }];\n  buttons.forEach((payload, index) =>\n    components.push({\n      type: 'button',\n      sub_type: 'quick_reply',\n      index: String(index),\n      parameters: [{ type: 'payload', payload }],\n    }),\n  );\n  return { messaging_product: 'whatsapp', to, type: 'template', template: { name, language: { code: S.template_language }, components } };\n}\n\n// Remembers which ids already got a message, so nothing is sent twice. Keeps the newest 1000 per list.\nfunction seenList(key) {\n  const st = $getWorkflowStaticData('global');\n  const first = !Array.isArray(st[key]);\n  if (first) st[key] = [];\n  return {\n    first,\n    has: (id) => st[key].includes(String(id)),\n    add: (id) => {\n      st[key].push(String(id));\n      if (st[key].length > 1000) st[key].splice(0, st[key].length - 1000);\n    },\n  };\n}\n// ───────────────────────────────────────────────────────────────────────────────\n\n// New shipments since the last run. The first run only records existing shipments.\nconst seen = seenList('shipments');\nconst out = [];\nfor (const sh of ($input.first().json.items || []).sort((a, b) => a.entity_id - b.entity_id)) {\n  if (seen.has(sh.entity_id)) continue;\n  seen.add(sh.entity_id);\n  if (seen.first) continue;\n  const track = (sh.tracks || [])[0] || {};\n  out.push({\n    json: {\n      shipment_id: sh.entity_id,\n      order_id: sh.order_id,\n      carrier: track.title || track.carrier_code || 'our courier',\n      tracking: track.track_number || 'not available yet',\n      url: `${S.magento_url}/rest/V1/orders/${sh.order_id}`,\n    },\n  });\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "a0339365-9ca1-449c-a4f8-e40195052473",
+      "name": "Get shipment order",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1380,
+        180
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Magento API token"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "7de8319e-6800-401e-ad80-021c9ddeb61d",
+      "name": "Shipped messages",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1600,
+        180
+      ],
+      "parameters": {
+        "jsCode": "// ── shared helpers (the build copies this block into each node that needs it) ──\nconst S = $('Settings').first().json;\n\n// \"+91 98765-43210\", \"098765 43210\", \"9876543210\" -> \"919876543210\". Returns '' if it can't be a mobile number.\nfunction waNumber(raw) {\n  let d = String(raw || '').replace(/\\D/g, '');\n  if (d.startsWith('00')) d = d.slice(2);\n  if (d.length === 11 && d.startsWith('0')) d = d.slice(1);\n  if (d.length === 10) d = S.default_country_code + d;\n  return d.length >= 11 && d.length <= 15 ? d : '';\n}\n\nfunction money(amount, currency) {\n  try {\n    return new Intl.NumberFormat('en-IN', { style: 'currency', currency: currency || 'INR' }).format(Number(amount));\n  } catch {\n    return `${currency || ''} ${Number(amount).toFixed(2)}`.trim();\n  }\n}\n\nfunction template(to, name, bodyParams, buttons = []) {\n  const components = [{ type: 'body', parameters: bodyParams.map((t) => ({ type: 'text', text: String(t) })) }];\n  buttons.forEach((payload, index) =>\n    components.push({\n      type: 'button',\n      sub_type: 'quick_reply',\n      index: String(index),\n      parameters: [{ type: 'payload', payload }],\n    }),\n  );\n  return { messaging_product: 'whatsapp', to, type: 'template', template: { name, language: { code: S.template_language }, components } };\n}\n\n// Remembers which ids already got a message, so nothing is sent twice. Keeps the newest 1000 per list.\nfunction seenList(key) {\n  const st = $getWorkflowStaticData('global');\n  const first = !Array.isArray(st[key]);\n  if (first) st[key] = [];\n  return {\n    first,\n    has: (id) => st[key].includes(String(id)),\n    add: (id) => {\n      st[key].push(String(id));\n      if (st[key].length > 1000) st[key].splice(0, st[key].length - 1000);\n    },\n  };\n}\n// ───────────────────────────────────────────────────────────────────────────────\n\n// One \"your order has shipped\" message per new shipment.\nconst out = [];\n$input.all().forEach((item, i) => {\n  const sh = $('Shipment list').itemMatching(i).json;\n  const o = item.json;\n  if (!o.increment_id) return; // order lookup failed\n  const address = o.billing_address || {};\n  const to = waNumber(address.telephone);\n  if (!to) return;\n  const name = o.customer_firstname || address.firstname || 'there';\n  out.push({\n    json: {\n      kind: 'shipped',\n      increment_id: o.increment_id,\n      to,\n      payload: template(to, S.templates.shipped, [name, o.increment_id, sh.carrier, sh.tracking]),\n    },\n  });\n});\nreturn out;"
+      }
+    },
+    {
+      "id": "142b0c7c-e8e1-40ae-aefc-c27d6a9b88bd",
+      "name": "Send shipping message",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1820,
+        180
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.wa_api_base }}/{{ $('Settings').first().json.wa_phone_number_id }}/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.payload) }}",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "WhatsApp Cloud API token"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "4a671efe-a1d7-479a-add0-2c7fbdea071f",
+      "name": "Get idle carts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        940,
+        360
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.cartsUrl }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Magento API token"
+        }
+      },
+      "onError": "stopWorkflow"
+    },
+    {
+      "id": "29137825-0490-429e-ac72-2228551c9efe",
+      "name": "Cart messages",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1160,
+        360
+      ],
+      "parameters": {
+        "jsCode": "// ── shared helpers (the build copies this block into each node that needs it) ──\nconst S = $('Settings').first().json;\n\n// \"+91 98765-43210\", \"098765 43210\", \"9876543210\" -> \"919876543210\". Returns '' if it can't be a mobile number.\nfunction waNumber(raw) {\n  let d = String(raw || '').replace(/\\D/g, '');\n  if (d.startsWith('00')) d = d.slice(2);\n  if (d.length === 11 && d.startsWith('0')) d = d.slice(1);\n  if (d.length === 10) d = S.default_country_code + d;\n  return d.length >= 11 && d.length <= 15 ? d : '';\n}\n\nfunction money(amount, currency) {\n  try {\n    return new Intl.NumberFormat('en-IN', { style: 'currency', currency: currency || 'INR' }).format(Number(amount));\n  } catch {\n    return `${currency || ''} ${Number(amount).toFixed(2)}`.trim();\n  }\n}\n\nfunction template(to, name, bodyParams, buttons = []) {\n  const components = [{ type: 'body', parameters: bodyParams.map((t) => ({ type: 'text', text: String(t) })) }];\n  buttons.forEach((payload, index) =>\n    components.push({\n      type: 'button',\n      sub_type: 'quick_reply',\n      index: String(index),\n      parameters: [{ type: 'payload', payload }],\n    }),\n  );\n  return { messaging_product: 'whatsapp', to, type: 'template', template: { name, language: { code: S.template_language }, components } };\n}\n\n// Remembers which ids already got a message, so nothing is sent twice. Keeps the newest 1000 per list.\nfunction seenList(key) {\n  const st = $getWorkflowStaticData('global');\n  const first = !Array.isArray(st[key]);\n  if (first) st[key] = [];\n  return {\n    first,\n    has: (id) => st[key].includes(String(id)),\n    add: (id) => {\n      st[key].push(String(id));\n      if (st[key].length > 1000) st[key].splice(0, st[key].length - 1000);\n    },\n  };\n}\n// ───────────────────────────────────────────────────────────────────────────────\n\n// Carts left idle for cart_delay_minutes get one reminder. Marketing message: skips anyone who replied STOP.\nconst seen = seenList('carts');\nconst optout = $getWorkflowStaticData('global').optout || [];\nconst out = [];\nfor (const c of $input.first().json.items || []) {\n  if (seen.has(c.id)) continue;\n  seen.add(c.id);\n  if (seen.first) continue;\n  const address = c.billing_address || c.extension_attributes?.shipping_assignments?.[0]?.shipping?.address || {};\n  const to = waNumber(address.telephone);\n  if (!to || optout.includes(to)) continue;\n  const name = c.customer?.firstname || address.firstname || 'there';\n  out.push({ json: { kind: 'cart', cart_id: c.id, to, payload: template(to, S.templates.cart, [name, S.store_name, S.cart_url]) } });\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "0a254773-f173-43cf-a5f1-d600890a4ad8",
+      "name": "Send cart reminder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1380,
+        360
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.wa_api_base }}/{{ $('Settings').first().json.wa_phone_number_id }}/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.payload) }}",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "WhatsApp Cloud API token"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "3d16f285-40ad-4724-ab37-be026f247523",
+      "name": "Answer Meta check",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        700,
+        520
+      ],
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.challenge }}",
+        "options": {
+          "responseCode": "={{ $json.verifyOk ? 200 : 403 }}"
+        }
+      }
+    },
+    {
+      "id": "1be22e26-5862-4de6-aaef-9959b8478978",
+      "name": "Acknowledge",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        700,
+        720
+      ],
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "EVENT_RECEIVED",
+        "options": {}
+      }
+    },
+    {
+      "id": "07410ee5-8668-4b90-a3b7-428944c8abfc",
+      "name": "Signature",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 2,
+      "position": [
+        920,
+        720
+      ],
+      "parameters": {
+        "action": "hmac",
+        "binaryData": true,
+        "binaryPropertyName": "data",
+        "type": "SHA256",
+        "encoding": "hex",
+        "dataPropertyName": "hmac"
+      },
+      "credentials": {
+        "crypto": {
+          "name": "WhatsApp app secret"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "064ecdc8-1af7-4730-adf9-c62f0cfe9038",
+      "name": "Parse events",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        720
+      ],
+      "parameters": {
+        "jsCode": "// Checks that the webhook really came from Meta, then turns button taps and STOP/START texts into actions.\nconst item = $input.first();\nconst S = item.json;\n\nif (S.verify_signature) {\n  const sent = String(S.headers['x-hub-signature-256'] || '');\n  const expected = `sha256=${item.json.hmac}`;\n  if (!item.json.hmac || sent !== expected) {\n    console.log('WhatsApp webhook ignored: signature does not match (check the app secret credential).');\n    return [];\n  }\n}\n\nconst actions = [];\nfor (const entry of S.body?.entry || []) {\n  for (const change of entry.changes || []) {\n    const value = change.value || {};\n    if (value.metadata?.phone_number_id && value.metadata.phone_number_id !== S.wa_phone_number_id) continue;\n    for (const m of value.messages || []) {\n      const from = String(m.from || '');\n      let action = '';\n      let increment_id = '';\n      const payload = m.button?.payload || m.interactive?.button_reply?.id || '';\n      const match = payload.match(/^COD_(CONFIRM|CANCEL):(.+)$/);\n      if (match) {\n        action = match[1] === 'CONFIRM' ? 'cod_confirm' : 'cod_cancel';\n        increment_id = match[2];\n      } else if (m.type === 'text') {\n        const word = m.text.body.trim().toUpperCase();\n        if (['STOP', 'UNSUBSCRIBE'].includes(word)) action = 'stop';\n        if (['START', 'SUBSCRIBE'].includes(word)) action = 'start';\n      }\n      if (action) actions.push({ json: { action, from, increment_id, message_id: m.id } });\n    }\n  }\n}\nreturn actions;"
+      }
+    },
+    {
+      "id": "c18b267c-0abe-45c6-ad70-9d8f57595a3c",
+      "name": "Action",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1360,
+        720
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 2,
+        "output": "={{ $json.action.startsWith('cod') ? 0 : 1 }}"
+      }
+    },
+    {
+      "id": "d298de27-7a1a-4cd7-a7bc-c12eda420d5b",
+      "name": "Find order",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1580,
+        620
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Settings').first().json.magento_url }}/rest/V1/orders?searchCriteria[filterGroups][0][filters][0][field]=increment_id&searchCriteria[filterGroups][0][filters][0][value]={{ encodeURIComponent($json.increment_id) }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Magento API token"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "4ab19d38-0c68-4594-ad19-e3b699acdbc7",
+      "name": "Check order",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1800,
+        620
+      ],
+      "parameters": {
+        "jsCode": "// ── shared helpers (the build copies this block into each node that needs it) ──\nconst S = $('Settings').first().json;\n\n// \"+91 98765-43210\", \"098765 43210\", \"9876543210\" -> \"919876543210\". Returns '' if it can't be a mobile number.\nfunction waNumber(raw) {\n  let d = String(raw || '').replace(/\\D/g, '');\n  if (d.startsWith('00')) d = d.slice(2);\n  if (d.length === 11 && d.startsWith('0')) d = d.slice(1);\n  if (d.length === 10) d = S.default_country_code + d;\n  return d.length >= 11 && d.length <= 15 ? d : '';\n}\n\nfunction money(amount, currency) {\n  try {\n    return new Intl.NumberFormat('en-IN', { style: 'currency', currency: currency || 'INR' }).format(Number(amount));\n  } catch {\n    return `${currency || ''} ${Number(amount).toFixed(2)}`.trim();\n  }\n}\n\nfunction template(to, name, bodyParams, buttons = []) {\n  const components = [{ type: 'body', parameters: bodyParams.map((t) => ({ type: 'text', text: String(t) })) }];\n  buttons.forEach((payload, index) =>\n    components.push({\n      type: 'button',\n      sub_type: 'quick_reply',\n      index: String(index),\n      parameters: [{ type: 'payload', payload }],\n    }),\n  );\n  return { messaging_product: 'whatsapp', to, type: 'template', template: { name, language: { code: S.template_language }, components } };\n}\n\n// Remembers which ids already got a message, so nothing is sent twice. Keeps the newest 1000 per list.\nfunction seenList(key) {\n  const st = $getWorkflowStaticData('global');\n  const first = !Array.isArray(st[key]);\n  if (first) st[key] = [];\n  return {\n    first,\n    has: (id) => st[key].includes(String(id)),\n    add: (id) => {\n      st[key].push(String(id));\n      if (st[key].length > 1000) st[key].splice(0, st[key].length - 1000);\n    },\n  };\n}\n// ───────────────────────────────────────────────────────────────────────────────\n\n// Decides what a Confirm/Cancel tap may do. Only the phone number on the order can change it,\n// only while the order is still new, and only once (the order history shows an earlier answer).\nconst CONFIRMED = 'WhatsApp: customer CONFIRMED';\nconst CANCELLED = 'WhatsApp: customer CANCELLED';\nconst out = [];\n$input.all().forEach((item, i) => {\n  const ev = $('Parse events').itemMatching(i).json;\n  const o = (item.json.items || [])[0];\n  const fill = (text) => text.replace('{order}', ev.increment_id).replace('{store}', S.store_name);\n  const reply = (key) => ({ messaging_product: 'whatsapp', to: ev.from, type: 'text', text: { body: fill(S.replies[key]) } });\n\n  if (!o) return; // unknown order number: ignore\n  const phone = waNumber(o.billing_address?.telephone);\n  if (!phone || phone.slice(-10) !== ev.from.slice(-10)) {\n    console.log(`COD reply for ${ev.increment_id} ignored: sent from a different number.`);\n    return;\n  }\n\n  const answered = (o.status_histories || []).some(\n    (h) => String(h.comment || '').startsWith(CONFIRMED) || String(h.comment || '').startsWith(CANCELLED),\n  );\n  let decision = 'already';\n  if (o.state === 'new' && !answered) decision = ev.action === 'cod_confirm' ? 'confirm' : 'cancel';\n  const comment =\n    decision === 'confirm'\n      ? `${CONFIRMED} this cash on delivery order.`\n      : `${CANCELLED} this cash on delivery order.`;\n  const statusHistory = { comment, is_customer_notified: 0, is_visible_on_front: 0, parent_id: o.entity_id };\n  if (decision === 'confirm' && S.cod_confirmed_status) statusHistory.status = S.cod_confirmed_status;\n\n  out.push({\n    json: {\n      decision,\n      entity_id: o.entity_id,\n      increment_id: o.increment_id,\n      cancelUrl: `${S.magento_url}/rest/V1/orders/${o.entity_id}/cancel`,\n      commentUrl: `${S.magento_url}/rest/V1/orders/${o.entity_id}/comments`,\n      commentBody: { statusHistory },\n      reply: reply(decision === 'confirm' ? 'confirmed' : decision === 'cancel' ? 'cancelled' : 'already'),\n      failedReply: reply('failed'),\n    },\n  });\n});\nreturn out;"
+      }
+    },
+    {
+      "id": "a47d5bc8-32d3-492a-aa23-7c2b1a5e85f3",
+      "name": "Decision",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        2020,
+        620
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 3,
+        "output": "={{ ['confirm', 'cancel', 'already'].indexOf($json.decision) }}"
+      }
+    },
+    {
+      "id": "5065b931-2a7c-4d52-a955-590c41c6e172",
+      "name": "Cancel order",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2240,
+        700
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.cancelUrl }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Magento API token"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "4488cd81-67ed-4f0f-a2c3-4a3f58ee4745",
+      "name": "Add order comment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2460,
+        560
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Check order').item.json.commentUrl }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('Check order').item.json.commentBody) }}",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Magento API token"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "18f2b5b1-e776-4c62-a045-af9b6777a20f",
+      "name": "Pick reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2680,
+        620
+      ],
+      "parameters": {
+        "jsCode": "// Picks the reply after the Magento update: the normal one, or an apology if Magento refused the change.\nreturn $input.all().map((item, i) => {\n  const plan = $('Check order').itemMatching(i).json;\n  const failed = item.json.error !== undefined || item.json === false;\n  if (failed) console.log(`Magento update failed for order ${plan.increment_id}: ${JSON.stringify(item.json.error || item.json)}`);\n  return { json: { reply: failed ? plan.failedReply : plan.reply } };\n});"
+      }
+    },
+    {
+      "id": "09e906b9-d867-4b24-acaf-ee0e98e9cb02",
+      "name": "Opt-out list",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1580,
+        820
+      ],
+      "parameters": {
+        "jsCode": "// ── shared helpers (the build copies this block into each node that needs it) ──\nconst S = $('Settings').first().json;\n\n// \"+91 98765-43210\", \"098765 43210\", \"9876543210\" -> \"919876543210\". Returns '' if it can't be a mobile number.\nfunction waNumber(raw) {\n  let d = String(raw || '').replace(/\\D/g, '');\n  if (d.startsWith('00')) d = d.slice(2);\n  if (d.length === 11 && d.startsWith('0')) d = d.slice(1);\n  if (d.length === 10) d = S.default_country_code + d;\n  return d.length >= 11 && d.length <= 15 ? d : '';\n}\n\nfunction money(amount, currency) {\n  try {\n    return new Intl.NumberFormat('en-IN', { style: 'currency', currency: currency || 'INR' }).format(Number(amount));\n  } catch {\n    return `${currency || ''} ${Number(amount).toFixed(2)}`.trim();\n  }\n}\n\nfunction template(to, name, bodyParams, buttons = []) {\n  const components = [{ type: 'body', parameters: bodyParams.map((t) => ({ type: 'text', text: String(t) })) }];\n  buttons.forEach((payload, index) =>\n    components.push({\n      type: 'button',\n      sub_type: 'quick_reply',\n      index: String(index),\n      parameters: [{ type: 'payload', payload }],\n    }),\n  );\n  return { messaging_product: 'whatsapp', to, type: 'template', template: { name, language: { code: S.template_language }, components } };\n}\n\n// Remembers which ids already got a message, so nothing is sent twice. Keeps the newest 1000 per list.\nfunction seenList(key) {\n  const st = $getWorkflowStaticData('global');\n  const first = !Array.isArray(st[key]);\n  if (first) st[key] = [];\n  return {\n    first,\n    has: (id) => st[key].includes(String(id)),\n    add: (id) => {\n      st[key].push(String(id));\n      if (st[key].length > 1000) st[key].splice(0, st[key].length - 1000);\n    },\n  };\n}\n// ───────────────────────────────────────────────────────────────────────────────\n\n// STOP / START: keeps the list of numbers that must not get marketing messages (cart reminders).\nconst st = $getWorkflowStaticData('global');\nst.optout = st.optout || [];\nreturn $input.all().map((item) => {\n  const { action, from } = item.json;\n  const tail = from.slice(-10);\n  st.optout = st.optout.filter((n) => n.slice(-10) !== tail);\n  if (action === 'stop') st.optout.push(from);\n  const text = S.replies[action].replace('{store}', S.store_name);\n  return { json: { reply: { messaging_product: 'whatsapp', to: from, type: 'text', text: { body: text } } } };\n});"
+      }
+    },
+    {
+      "id": "1f5a7801-8349-4bc9-a9dc-1d65f353e2a9",
+      "name": "Send reply",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2900,
+        720
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.wa_api_base }}/{{ $('Settings').first().json.wa_phone_number_id }}/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.reply) }}",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "WhatsApp Cloud API token"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "21d21ee8-8324-4d66-ae50-e9377d4c05e4",
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -260
+      ],
+      "parameters": {
+        "content": "## Store WhatsApp automation (Magento 2)\nCash on delivery confirmation, order confirmation, shipping updates and abandoned cart reminders on WhatsApp.\n\n1. Edit the **Settings** node.\n2. Create 3 credentials: **Magento API token** and **WhatsApp Cloud API token** (Header Auth: `Authorization` = `Bearer <token>`), and **WhatsApp app secret** (Crypto: Hmac Secret).\n3. Get your 4 message templates approved (see README).\n4. Put the production webhook URL in Meta → WhatsApp → Configuration, with your verify token.\n5. Activate the workflow.\n\nFree, MIT licence: https://github.com/meetmage-extensions · Setup service: https://meetshekhat.com",
+        "width": 560,
+        "height": 360
+      }
+    }
+  ],
+  "connections": {
+    "Every 2 minutes": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "WhatsApp webhook": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Route",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route": {
+      "main": [
+        [
+          {
+            "node": "Plan",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Answer Meta check",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Acknowledge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Plan": {
+      "main": [
+        [
+          {
+            "node": "Get recent orders",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Get recent shipments",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Get idle carts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get recent orders": {
+      "main": [
+        [
+          {
+            "node": "Order messages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Order messages": {
+      "main": [
+        [
+          {
+            "node": "Send order message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send order message": {
+      "main": [
+        [
+          {
+            "node": "Order sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Order sent": {
+      "main": [
+        [
+          {
+            "node": "Add COD note",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get recent shipments": {
+      "main": [
+        [
+          {
+            "node": "Shipment list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Shipment list": {
+      "main": [
+        [
+          {
+            "node": "Get shipment order",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get shipment order": {
+      "main": [
+        [
+          {
+            "node": "Shipped messages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Shipped messages": {
+      "main": [
+        [
+          {
+            "node": "Send shipping message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get idle carts": {
+      "main": [
+        [
+          {
+            "node": "Cart messages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cart messages": {
+      "main": [
+        [
+          {
+            "node": "Send cart reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Acknowledge": {
+      "main": [
+        [
+          {
+            "node": "Signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signature": {
+      "main": [
+        [
+          {
+            "node": "Parse events",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse events": {
+      "main": [
+        [
+          {
+            "node": "Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Action": {
+      "main": [
+        [
+          {
+            "node": "Find order",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Opt-out list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find order": {
+      "main": [
+        [
+          {
+            "node": "Check order",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check order": {
+      "main": [
+        [
+          {
+            "node": "Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decision": {
+      "main": [
+        [
+          {
+            "node": "Add order comment",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Cancel order",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Pick reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cancel order": {
+      "main": [
+        [
+          {
+            "node": "Add order comment",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Pick reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Add order comment": {
+      "main": [
+        [
+          {
+            "node": "Pick reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Pick reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick reply": {
+      "main": [
+        [
+          {
+            "node": "Send reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Opt-out list": {
+      "main": [
+        [
+          {
+            "node": "Send reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

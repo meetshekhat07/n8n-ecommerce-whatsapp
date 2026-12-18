@@ -86,6 +86,9 @@ WhatsApp webhook ┘                    │        ├─ shipments → "your or
    (`https://<your-n8n>/webhook/store-whatsapp`).
 5. In Meta → WhatsApp → **Configuration → Webhook**, paste that URL and your verify token, and subscribe
    to the **messages** field.
+6. Subscribe your app to the WhatsApp Business Account, or Meta will not send customer replies to your
+   webhook (only Meta's own test app is subscribed at first):
+   `curl -X POST -H "Authorization: Bearer <token>" https://graph.facebook.com/v25.0/<WABA ID>/subscribed_apps`
 
 n8n must be reachable over HTTPS for Meta's webhook. Each run is one n8n execution, so the schedule uses
 about 22,000 executions a month, plus one per customer reply: fine on a self-hosted n8n, but more than
@@ -134,6 +137,7 @@ Hi {{1}}, you left something in your cart at {{2}}. Complete your order here: {{
 | `cart_delay_minutes` | How long a cart must be idle before the reminder |
 | `replies` | Text the customer gets after tapping a button or sending STOP/START |
 | `lookback_minutes` | How far back each run looks. Keep it larger than the schedule interval |
+| `demo_orders` | For a "try it" page: taps on order numbers starting with `DEMO-` get the `demo_confirmed` / `demo_cancelled` replies and never touch Magento. Off by default |
 
 ## Limits
 

@@ -107,7 +107,7 @@ add(
   { credentials: CRED.secret, onError: 'continueRegularOutput' },
 );
 codeNode('Parse events', [1140, 720], 'parse-events.js', false);
-switchNode('Action', [1360, 720], 2, `$json.action.startsWith('cod') ? 0 : 1`);
+switchNode('Action', [1360, 720], 3, `$json.action.startsWith('demo') ? 2 : $json.action.startsWith('cod') ? 0 : 1`);
 http('Find order', [1580, 620], {
   url:
     `={{ ${SET('magento_url')} }}/rest/V1/orders?searchCriteria[filterGroups][0][filters][0][field]=increment_id` +
@@ -126,6 +126,7 @@ http('Add order comment', [2460, 560], {
 });
 codeNode('Pick reply', [2680, 620], 'order-reply.js', false);
 codeNode('Opt-out list', [1580, 820], 'optout.js');
+codeNode('Demo reply', [1580, 980], 'demo-reply.js');
 http('Send reply', [2900, 720], { method: 'POST', url: WA_URL, body: '={{ JSON.stringify($json.reply) }}', cred: 'whatsapp' });
 
 note('About', [-40, -260], [560, 360], [
@@ -174,6 +175,7 @@ link('Signature', 'Parse events');
 link('Parse events', 'Action');
 link('Action', 'Find order', 0);
 link('Action', 'Opt-out list', 1);
+link('Action', 'Demo reply', 2);
 link('Find order', 'Check order');
 link('Check order', 'Decision');
 link('Decision', 'Add order comment', 0);
@@ -185,6 +187,7 @@ link('Add order comment', 'Pick reply', 0);
 link('Add order comment', 'Pick reply', 1);
 link('Pick reply', 'Send reply');
 link('Opt-out list', 'Send reply');
+link('Demo reply', 'Send reply');
 
 const workflow = {
   name: 'Store WhatsApp automation (Magento 2)',

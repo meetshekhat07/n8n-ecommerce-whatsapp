@@ -37,9 +37,12 @@ const settings = {
     failed: 'Sorry, we could not update order {order}. Our team will contact you.',
     stop: 'You will not get offers from {store} on WhatsApp any more. Reply START to undo.',
     start: 'Welcome back! You will get offers from {store} again. Reply STOP any time.',
+    demo_confirmed: 'Demo: order {order} is confirmed. In a real store this tap adds a note to the order in Magento, so your team ships it.',
+    demo_cancelled: 'Demo: order {order} is cancelled. In a real store this tap cancels the order in Magento, so nothing is shipped.',
   },
 
   lookback_minutes: 30, // how far back each run looks for orders and shipments
+  demo_orders: false, // true: taps on order numbers starting with DEMO- get the demo replies, without Magento
 };
 // ─────────────────────────────────────────────────────────────────────────────
 

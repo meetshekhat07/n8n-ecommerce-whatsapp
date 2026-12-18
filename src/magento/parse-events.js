@@ -25,6 +25,8 @@ for (const entry of S.body?.entry || []) {
       if (match) {
         action = match[1] === 'CONFIRM' ? 'cod_confirm' : 'cod_cancel';
         increment_id = match[2];
+        // Demo orders (a "try it" message from a website) never touch Magento.
+        if (increment_id.startsWith('DEMO-')) action = S.demo_orders ? action.replace('cod', 'demo') : '';
       } else if (m.type === 'text') {
         const word = m.text.body.trim().toUpperCase();
         if (['STOP', 'UNSUBSCRIBE'].includes(word)) action = 'stop';

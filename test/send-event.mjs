@@ -21,7 +21,7 @@ const body = JSON.stringify({
           field: 'messages',
           value: {
             messaging_product: 'whatsapp',
-            metadata: { display_phone_number: '15550000000', phone_number_id: 'TEST_PHONE_ID' },
+            metadata: { display_phone_number: '15550000000', phone_number_id: process.env.WA_PHONE_ID || 'TEST_PHONE_ID' },
             contacts: [{ profile: { name: 'Test' }, wa_id: from }],
             messages: [message],
           },

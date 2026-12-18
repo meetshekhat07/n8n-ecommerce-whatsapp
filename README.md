@@ -113,13 +113,13 @@ Hi {{1}}, your order {{2}} of {{3}} at {{4}} is confirmed. We will message you w
 **`order_shipped`**: category *Utility*.
 
 ```
-Hi {{1}}, good news: your order {{2}} has shipped with {{3}}. Tracking number: {{4}}.
+Hi {{1}}, good news: your order {{2}} has shipped with {{3}}. Tracking number: {{4}}. Thank you for shopping with us.
 ```
 
 **`cart_reminder`**: category *Marketing*. Add the footer *Reply STOP to opt out*.
 
 ```
-Hi {{1}}, you left something in your cart at {{2}}. Complete your order here: {{3}}
+Hi {{1}}, you left something in your cart at {{2}}. Complete your order here: {{3}} Your items are saved for you.
 ```
 
 ## Settings

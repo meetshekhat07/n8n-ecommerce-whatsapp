@@ -1,16 +1,17 @@
 // Loads workflows/magento-whatsapp.json into the local test n8n (http://localhost:5678) with test settings:
 // Magento = Docker store, WhatsApp = test/wa-mock.mjs. Creates the 3 credentials if missing, then activates.
 //   node test/deploy-local.mjs <n8n-api-key-file>
+// Real WhatsApp instead of the mock: WA_TOKEN_FILE=<file with Meta access token> WA_PHONE_ID=<phone number id>
 import { readFileSync } from 'node:fs';
 
 const KEY = readFileSync(process.argv[2], 'utf8').trim();
 const N8N = 'http://localhost:5678/api/v1';
 export const LOCAL = {
   magentoToken: process.env.MAGENTO_TOKEN,
-  waToken: 'test-wa-token',
+  waToken: process.env.WA_TOKEN_FILE ? readFileSync(process.env.WA_TOKEN_FILE, 'utf8').trim() : 'test-wa-token',
   appSecret: 'test-app-secret',
   verifyToken: 'test-verify-token',
-  phoneNumberId: 'TEST_PHONE_ID',
+  phoneNumberId: process.env.WA_PHONE_ID || 'TEST_PHONE_ID',
 };
 if (!LOCAL.magentoToken) throw new Error('Set MAGENTO_TOKEN');
 
@@ -47,7 +48,7 @@ for (const node of wf.nodes) {
     };
     set('magento_url', "'http://mm-web'");
     set('store_name', "'MeetMage Test Store'");
-    set('wa_api_base', "'http://mm-wa-mock:8090/v23.0'");
+    set('wa_api_base', process.env.WA_TOKEN_FILE ? "'https://graph.facebook.com/v25.0'" : "'http://mm-wa-mock:8090/v25.0'");
     set('wa_phone_number_id', `'${LOCAL.phoneNumberId}'`);
     set('wa_verify_token', `'${LOCAL.verifyToken}'`);
     set('abandoned_cart', 'true');

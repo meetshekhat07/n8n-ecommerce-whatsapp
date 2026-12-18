@@ -1,0 +1,58 @@
+[
+  {
+    "name": "cod_confirmation",
+    "category": "UTILITY",
+    "language": "en",
+    "components": [
+      {
+        "type": "BODY",
+        "text": "Hi {{1}}, thank you for your order {{2}} of {{3}} at {{4}}.\nYou chose Cash on Delivery. Please confirm your order so we can ship it.",
+        "example": { "body_text": [["Priya", "100000123", "₹1,499.00", "Example Store"]] }
+      },
+      {
+        "type": "BUTTONS",
+        "buttons": [
+          { "type": "QUICK_REPLY", "text": "Confirm order" },
+          { "type": "QUICK_REPLY", "text": "Cancel order" }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "order_confirmation",
+    "category": "UTILITY",
+    "language": "en",
+    "components": [
+      {
+        "type": "BODY",
+        "text": "Hi {{1}}, your order {{2}} of {{3}} at {{4}} is confirmed. We will message you when it ships.",
+        "example": { "body_text": [["Priya", "100000123", "₹1,499.00", "Example Store"]] }
+      }
+    ]
+  },
+  {
+    "name": "order_shipped",
+    "category": "UTILITY",
+    "language": "en",
+    "components": [
+      {
+        "type": "BODY",
+        "text": "Hi {{1}}, good news: your order {{2}} has shipped with {{3}}. Tracking number: {{4}}. Thank you for shopping with us.",
+        "example": { "body_text": [["Priya", "100000123", "Delhivery", "DLV123456789IN"]] }
+      }
+    ]
+  },
+  {
+    "name": "cart_reminder",
+    "category": "MARKETING",
+    "language": "en",
+    "components": [
+      {
+        "type": "BODY",
+        "text": "Hi {{1}}, you left something in your cart at {{2}}. Complete your order here: {{3}} Your items are saved for you.",
+        "example": { "body_text": [["Priya", "Example Store", "https://www.example.com/checkout/cart/"]] }
+      },
+      { "type": "FOOTER", "text": "Reply STOP to opt out" }
+    ]
+  }
+]

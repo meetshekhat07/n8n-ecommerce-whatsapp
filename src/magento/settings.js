@@ -6,7 +6,7 @@ const settings = {
   default_country_code: '91', // added to 10-digit phone numbers
 
   // WhatsApp Cloud API (Meta → WhatsApp → API Setup)
-  wa_api_base: 'https://graph.facebook.com/v23.0',
+  wa_api_base: 'https://graph.facebook.com/v25.0',
   wa_phone_number_id: 'PHONE_NUMBER_ID',
   wa_verify_token: 'CHANGE-ME-to-a-long-random-string', // same text in Meta → Webhooks
   verify_signature: true, // check Meta's X-Hub-Signature-256 (needs the "WhatsApp app secret" credential)

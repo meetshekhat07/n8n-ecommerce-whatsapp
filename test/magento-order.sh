@@ -32,7 +32,7 @@ case "$OUT" in *message*) echo "Order failed: ${OUT:0:300}" >&2; exit 1 ;; esac
 
 # The order API answers with the entity id; look up the increment id for humans.
 TOKEN=$(curl "${H[@]}" -X POST "$BASE/integration/admin/token" \
-  -d '{"username":"admin","password":"Admin12345test"}' | tr -d '"')
+  -d "{\"username\":\"${MAGENTO_ADMIN_USER:-admin}\",\"password\":\"${MAGENTO_ADMIN_PASS:?set MAGENTO_ADMIN_PASS}\"}" | tr -d '"')
 curl "${H[@]}" -H "Authorization: Bearer $TOKEN" \
   "$BASE/orders?searchCriteria[sortOrders][0][field]=entity_id&searchCriteria[sortOrders][0][direction]=DESC&searchCriteria[pageSize]=1&fields=items[increment_id,entity_id]" |
   node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const o=JSON.parse(s).items[0];console.log(o.increment_id,o.entity_id)})"

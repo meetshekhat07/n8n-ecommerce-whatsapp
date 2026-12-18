@@ -16,7 +16,7 @@ No Magento extension is needed: the workflow reads orders, shipments and carts t
 API every 2 minutes. No paid automation platform either: it runs on a self-hosted n8n or n8n Cloud.
 
 > Need it set up for your store? Meta business verification, templates, the n8n server and testing are
-> done for you: [meetshekhat.com](https://meetshekhat.com/contact?project=WhatsApp%20Automation).
+> done for you: [WhatsApp order automation for Magento](https://meetshekhat.com/services/whatsapp-order-automation).
 
 ## What it costs to run
 
@@ -63,8 +63,8 @@ WhatsApp webhook ┘                    │        ├─ shipments → "your or
 2. Add your business phone number and finish **business verification** in Meta Business Manager. A
    number used on the Cloud API cannot also be used in the normal WhatsApp Business app, unless your
    provider supports coexistence.
-3. Create a **System User** with a **permanent access token** that has `whatsapp_business_messaging`
-   and `whatsapp_business_management`. The temporary token on the API Setup page expires in 24 hours.
+3. Create a **System User** (Business settings → Users → System users). Assign it the app, the **Messaging account** (full control) and the **WhatsApp account** (Messages), then generate a **permanent access token** that has `whatsapp_business_messaging`
+   and `whatsapp_business_management`. The temporary token on the API Setup page expires within hours.
 4. Note the **Phone number ID** (WhatsApp → API Setup) and the **App secret** (App settings → Basic).
 5. Create the 4 message templates below in **WhatsApp Manager → Message templates** and wait for
    approval.
@@ -141,7 +141,7 @@ Hi {{1}}, you left something in your cart at {{2}}. Complete your order here: {{
 - Cart reminders link to the cart page. A guest who switches device will see an empty cart.
 - Other messages customers send to your WhatsApp number are not answered by this workflow. Use a
   provider inbox, or a number with coexistence, to chat with customers.
-- Tested with Magento Open Source 2.4.9 and n8n 3.5.
+- Tested with Magento Open Source 2.4.9 and n8n 3.5, against the real WhatsApp Cloud API (Graph v25.0) in December 2026: COD request delivered, Confirm tap handled, reply delivered.
 
 ## Development
 
